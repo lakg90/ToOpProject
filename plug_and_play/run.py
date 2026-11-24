@@ -10,6 +10,7 @@ plans. Results go to plug_and_play/results/<date and time>/:
 
     runs.csv        one row per grid, algorithm and seed
     candidates.csv  one row per plan sent to the AC check, with the rejection reason
+    progress.csv    best DC overload found so far against time, for every run
     settings.json   the settings and code version used
 """
 
@@ -63,8 +64,17 @@ def load_metrics(path: Path) -> Metrics:
     return Metrics(fitness=data["fitness"], extra_scores=data["extra_scores"])
 
 
-def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tuple[dict, list[dict]]:
-    """One DC optimisation and AC check. Returns the row for runs.csv and the rows for candidates.csv."""
+def read_progress(stats_dir: Path, start: float) -> list[dict]:
+    """Best DC overload so far after each epoch, from the snapshots ToOp writes during the search."""
+    rows = []
+    for path in stats_dir.glob("res_*.json"):
+        snapshot = json.loads(path.read_text())
+        rows.append({"seconds": round(path.stat().st_mtime - start, 2), "best_dc_overload": -snapshot["max_fitness"]})
+    return sorted(rows, key=lambda r: r["seconds"])
+
+
+def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tuple[dict, list[dict], list[dict]]:
+    """One DC optimisation and AC check. Returns the rows for runs.csv, candidates.csv and progress.csv."""
     dc_config = DictConfig(
         {
             "task_name": f"{algorithm}_{seed}",
@@ -90,7 +100,8 @@ def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tupl
     dc_seconds = time.time() - start
     perform_ac_analysis(data_folder, run_dir, ac_validation_cfg=ac_config)
     ac_seconds = time.time() - start - dc_seconds
-    shutil.rmtree(run_dir / "stats", ignore_errors=True)  # per-epoch snapshots, not needed once res.json exists
+    progress = read_progress(run_dir / "stats", start)
+    shutil.rmtree(run_dir / "stats", ignore_errors=True)  # per-epoch snapshots, not needed any more
 
     # ToOp's AC stage only logs whether a plan passes, so it is worked out again here with ToOp's own rule
     res = json.loads((run_dir / "res.json").read_text())
@@ -112,6 +123,12 @@ def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tupl
             }
         )
 
+    # res.json holds one plan per map cell that beats the unsplit grid
+    n_cells = 1
+    for descriptor in res["args"]["ga_config"]["me_descriptors"]:
+        n_cells *= descriptor["num_cells"]
+    improvements = [t["metrics"]["fitness"] - res["initial_fitness"] for t in res["best_topos"]]
+
     passed = [c for c in candidates if c["passed_ac"]]
     run = {
         "sent_to_ac": len(candidates),
@@ -120,10 +137,14 @@ def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tupl
         "ac_overload_unsplit": unsplit.extra_scores.get(OVERLOAD),
         "dc_overload_best": min((c["dc_overload"] for c in candidates), default=None),
         "dc_overload_unsplit": -res["initial_fitness"],
+        "dc_plans_scored": res["total_branch_combis"],
+        "dc_plans_per_second": round(res["total_branch_combis"] / dc_seconds),
+        "qd_score": sum(improvements),
+        "coverage": len(improvements) / n_cells,
         "dc_seconds": round(dc_seconds, 1),
         "ac_seconds": round(ac_seconds, 1),
     }
-    return run, candidates
+    return run, candidates, progress
 
 
 def code_version() -> str:
@@ -149,7 +170,7 @@ def run(grids: list[str], algorithms: list[str], seeds: int, out: Path = RESULTS
     settings |= {"code_version": code_version(), "started": datetime.now().isoformat()}
     (out / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
 
-    runs, candidates = [], []
+    runs, candidates, progress = [], [], []
     for data_folder in folders.values():
         name = data_folder.parent.name if data_folder.name == "toop" else data_folder.name
         for algorithm in algorithms:
@@ -157,9 +178,11 @@ def run(grids: list[str], algorithms: list[str], seeds: int, out: Path = RESULTS
                 key = {"grid": name, "algorithm": algorithm, "seed": seed}
                 print(f"{name}  {algorithm}  seed {seed} ...", flush=True)
                 try:
-                    row, cands = run_one(data_folder, algorithm, seed, out / "runs" / name / algorithm / f"seed_{seed}")
+                    run_dir = out / "runs" / name / algorithm / f"seed_{seed}"
+                    row, cands, prog = run_one(data_folder, algorithm, seed, run_dir)
                     runs.append({**key, **row, "error": ""})
                     candidates += [{**key, **c} for c in cands]
+                    progress += [{**key, **r} for r in prog]
                     print(f"    {row['passed_ac']} of {row['sent_to_ac']} plans passed AC", flush=True)
                 except Exception as exc:  # keep going, and record what went wrong
                     runs.append({**key, "error": repr(exc)})
@@ -168,11 +191,13 @@ def run(grids: list[str], algorithms: list[str], seeds: int, out: Path = RESULTS
                 # write after every run, so a crash keeps what was done
                 pd.DataFrame(runs).to_csv(out / "runs.csv", index=False)
                 pd.DataFrame(candidates).to_csv(out / "candidates.csv", index=False)
+                pd.DataFrame(progress).to_csv(out / "progress.csv", index=False)
 
     print(f"\nResults in {out}")
     table = pd.DataFrame(runs)
     if "passed_ac" in table:
-        summary = table.groupby(["grid", "algorithm"])[["sent_to_ac", "passed_ac", "best_ac_overload_passed"]].mean()
+        columns = ["passed_ac", "sent_to_ac", "best_ac_overload_passed", "qd_score", "coverage", "dc_plans_per_second"]
+        summary = table.groupby(["grid", "algorithm"])[columns].mean()
         print(summary.round(2))
     return out
 

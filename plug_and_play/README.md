@@ -56,9 +56,12 @@ Each time you run `run.py` it makes a new folder in `results/`:
 
 | File | What is in it |
 |---|---|
-| `runs.csv` | One row per grid, algorithm and seed: plans sent to AC, plans that passed, best AC overload, time |
+| `runs.csv` | One row per grid, algorithm and seed: plans sent to AC, plans that passed, best AC overload, plans scored per second, QD-score, coverage, time |
 | `candidates.csv` | One row per plan sent to AC: DC and AC overload, passed or not, and why it was rejected |
+| `progress.csv` | Best DC overload found so far against time, for every run |
 | `settings.json` | The settings and code version, so a result can be reproduced |
+
+**QD-score** is the sum, over the map cells, of how much each cell's plan improves on the unsplit grid. **Coverage** is the share of map cells holding a plan better than the unsplit grid. Both are in DC terms.
 
 ## Writing an algorithm
 
