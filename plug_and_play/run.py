@@ -16,7 +16,7 @@ plans. Results go to plug_and_play/results/<date and time>/:
 
 # ---------------------------------------------------------------- settings
 GRIDS = [
-    "path/to/your/grid",  # a grid folder prepared by ToOp's preprocessing (holds static_information.hdf5)
+    "ieee57_k12",  # folder names from plug_and_play/grids, or full paths of grids ToOp has already prepared
 ]
 ALGORITHMS = ["map_elites", "random_search"]  # file names from plug_and_play/algorithms
 SEEDS = 3  # runs per grid and algorithm
@@ -35,26 +35,45 @@ from pathlib import Path
 import pandas as pd
 import structlog
 from omegaconf import DictConfig
+from prepare_grid import prepare_grid
 from toop_engine_topology_optimizer.ac.scoring_functions import evaluate_acceptance
 from toop_engine_topology_optimizer.benchmark.benchmark_utils import (
     perform_ac_analysis,
     run_dc_optimization_stage,
+    set_environment_variables,
     suppress_jax_logs,
 )
-from toop_engine_topology_optimizer.dc.algorithm_loader import available
+from toop_engine_topology_optimizer.dc.algorithm_loader import available, has_own_loop
+from toop_engine_topology_optimizer.dc.algorithm_loader.own_loop import run_own_loop
+from toop_engine_topology_optimizer.dc.main import CLIArgs
 from toop_engine_topology_optimizer.interfaces.messages.results import Metrics
 
 OVERLOAD = "overload_energy_artificial_limit_n_1"
+GRIDS_FOLDER = Path(__file__).resolve().parent / "grids"
 RESULTS = Path(__file__).resolve().parent / "results"
 
 
+def available_grids() -> list[str]:
+    """Return the names of the grids in plug_and_play/grids."""
+    return sorted(p.parent.name for p in GRIDS_FOLDER.glob("*/grid.xiidm"))
+
+
 def grid_data_folder(grid: str) -> Path:
-    """Accept either the folder holding static_information.hdf5 or its parent with a toop/ subfolder."""
+    """Find the prepared data of a grid. Grids in plug_and_play/grids are prepared the first time."""
+    if grid in available_grids():
+        grid_file = GRIDS_FOLDER / grid / "grid.xiidm"
+        prepared = GRIDS_FOLDER / grid / "toop" / "static_information.hdf5"
+        # Prepare again if the grid file has been replaced
+        if not prepared.exists() or prepared.stat().st_mtime < grid_file.stat().st_mtime:
+            prepare_grid(grid_file)
+        return prepared.parent
+
+    # Otherwise a path: the folder holding static_information.hdf5, or its parent with a toop/ subfolder
     folder = Path(grid).expanduser().resolve()
     if (folder / "toop" / "static_information.hdf5").exists():
         folder = folder / "toop"
     if not (folder / "static_information.hdf5").exists():
-        raise FileNotFoundError(f"No static_information.hdf5 in {folder}. Is this a grid prepared by ToOp?")
+        raise FileNotFoundError(f"No grid {grid!r}. Available: {available_grids()}, or the path of a prepared grid")
     return folder
 
 
@@ -71,6 +90,15 @@ def read_progress(stats_dir: Path, start: float) -> list[dict]:
         snapshot = json.loads(path.read_text())
         rows.append({"seconds": round(path.stat().st_mtime - start, 2), "best_dc_overload": -snapshot["max_fitness"]})
     return sorted(rows, key=lambda r: r["seconds"])
+
+
+def run_own_loop_stage(dc_config: DictConfig, run_dir: Path) -> None:
+    """Do the same as ToOp's run_dc_optimization_stage, for an algorithm with its own loop."""
+    set_environment_variables(dc_config)
+    args = CLIArgs(
+        ga_config=dict(dc_config.ga_config), fixed_files=tuple(dc_config.fixed_files), stats_dir=dc_config.stats_dir
+    )
+    (run_dir / "res.json").write_text(json.dumps(run_own_loop(args), indent=2, default=str))
 
 
 def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tuple[dict, list[dict], list[dict]]:
@@ -96,7 +124,10 @@ def run_one(data_folder: Path, algorithm: str, seed: int, run_dir: Path) -> tupl
     )
 
     start = time.time()
-    run_dc_optimization_stage(dc_config, run_dir)
+    if has_own_loop(algorithm):
+        run_own_loop_stage(dc_config, run_dir)
+    else:
+        run_dc_optimization_stage(dc_config, run_dir)
     dc_seconds = time.time() - start
     perform_ac_analysis(data_folder, run_dir, ac_validation_cfg=ac_config)
     ac_seconds = time.time() - start - dc_seconds
@@ -198,7 +229,7 @@ def run(grids: list[str], algorithms: list[str], seeds: int, out: Path = RESULTS
     if "passed_ac" in table:
         columns = ["passed_ac", "sent_to_ac", "best_ac_overload_passed", "qd_score", "coverage", "dc_plans_per_second"]
         summary = table.groupby(["grid", "algorithm"])[columns].mean()
-        print(summary.round(2))
+        print(summary.round(2).to_string())
     return out
 
 

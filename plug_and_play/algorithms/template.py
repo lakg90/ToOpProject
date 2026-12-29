@@ -37,5 +37,5 @@ class MyEmitter(TrackingMixingEmitter):
 
 
 def build(ctx: Context) -> Emitter:
-    """Build the emitter. Add this function to ALGORITHMS in __init__.py."""
+    """Build the emitter."""
     return MyEmitter(ctx)

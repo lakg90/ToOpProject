@@ -1,89 +1,94 @@
 # Plug and play
 
-Pick a search algorithm, run it on a grid, compare the results. Everything you need is in this folder; the rest of the repository is ToOp itself.
+Run different search algorithms on different grids in ToOp and compare them in one table.
 
-```
-plug_and_play/
-  algorithms/   one file per algorithm
-  run.py        choose grids and algorithms, then run
-  results/      one folder per run of run.py
-```
-
-## Set up (once)
+## Quick start
 
 ```
 git clone https://github.com/lakg90/ToOpProject.git
 cd ToOpProject
 git checkout plugins
 uv sync
+uv run python plug_and_play/run.py
 ```
 
-## 1. Pick algorithms
+This runs MAP-Elites and random search on a small grid, three times each, and takes under 10 minutes. The table is printed at the end and saved in `plug_and_play/results/`.
 
-| Name | What it is |
-|---|---|
-| `map_elites` | ToOp's own algorithm |
-| `random_search` | Baseline: random plans every step |
-| `local_search` | Baseline: small changes to the best plan so far |
-| `surrogate_map_elites` | Starter: runs, but the model is still to be written |
-| `cma_me` | Starter: runs, but the method is still to be written |
-| `multi_objective` | Starter for NSGA-II and MOME: picks parents from the Pareto front; the full method is still to be written |
+## Choose what to run
 
-Starters print a warning when they run, so their results are not mistaken for the real method.
-
-## 2. Run them on grids
-
-Open `run.py` and edit the settings at the top:
+Change the settings at the top of `run.py`:
 
 ```python
-GRIDS = ["path/to/grid_a", "path/to/grid_b"]
+GRIDS = ["ieee57_k12", "ieee118_k105"]
 ALGORITHMS = ["map_elites", "random_search"]
 SEEDS = 3
 SECONDS = 60
 ```
 
-A grid is a folder prepared by ToOp's preprocessing (it holds `static_information.hdf5`, or has a `toop/` subfolder that does). Then run:
+The names are the folders in `grids/` and the files in `algorithms/`.
 
-```
-uv run python plug_and_play/run.py
-```
-
-Each run is ToOp's DC search with that algorithm, then ToOp's AC check on the 10 best plans.
-
-## 3. Look at the results
-
-Each time you run `run.py` it makes a new folder in `results/`:
-
-| File | What is in it |
+| Grid | |
 |---|---|
-| `runs.csv` | One row per grid, algorithm and seed: plans sent to AC, plans that passed, best AC overload, plans scored per second, QD-score, coverage, time |
-| `candidates.csv` | One row per plan sent to AC: DC and AC overload, passed or not, and why it was rejected |
-| `progress.csv` | Best DC overload found so far against time, for every run |
-| `settings.json` | The settings and code version, so a result can be reproduced |
+| `ieee57_k12` | IEEE 57-bus case with 20% more load |
+| `ieee118_k105` | IEEE 118-bus case with 5% more load |
+| `ieee118_k11` | IEEE 118-bus case with 10% more load |
 
-**QD-score** is the sum, over the map cells, of how much each cell's plan improves on the unsplit grid. **Coverage** is the share of map cells holding a plan better than the unsplit grid. Both are in DC terms.
+The networks are standard, but the line limits are our own, so these grids are for trying things out.
 
-## Writing an algorithm
+| Algorithm | |
+|---|---|
+| `map_elites` | ToOp's own |
+| `random_search` | Baseline: random plans |
+| `local_search` | Baseline: small changes to the best plan so far |
+| `surrogate_map_elites` | Not finished: the model is missing |
+| `cma_me` | Not finished: the method is missing |
+| `multi_objective` | Not finished: only uses the first Pareto front so far |
+| `mcts` | Not finished: picks at random, no tree yet |
 
-1. Copy `algorithms/template.py` to `algorithms/my_algorithm.py`. The file name is the algorithm's name.
-2. Write the `emit` function: given the plans kept so far, return the next batch of plans to try.
-3. Put `"my_algorithm"` in `ALGORITHMS` in `run.py` and run it.
+The unfinished ones run and print a warning. Look for `TODO` in the file to see what is missing.
 
-To finish a starter, open its file and fill in the parts marked `TODO`. If the algorithm needs to remember something between steps (such as CMA-ME's probabilities), copy `cma_me.py` instead of the template.
+## Read the results
 
-What an algorithm can use:
+For each run, the algorithm searches with ToOp's fast DC model. The 10 best plans then go through ToOp's full AC check. Every use of `run.py` makes a new folder in `results/`:
 
-- `self._ctx`: batch size, the available splits, ToOp's mutation and crossover, and any settings passed as `algorithm_params`
-- `repertoire`: the plans kept so far, their scores (`fitnesses`, higher is better) and every metric for each plan (`extra_scores`)
+| File | One row per |
+|---|---|
+| `runs.csv` | run: plans that passed AC, best overload, plans tried per second |
+| `candidates.csv` | plan sent to AC: DC and AC overload, and why it was rejected |
+| `progress.csv` | point in time: best DC overload so far |
 
-`emit` runs inside `jax.jit`, so use `jnp` and `jax.random` (not `numpy` or `random`), no Python `if` on array values (use `jnp.where`), and always return exactly `batch_size` plans.
+`settings.json` holds the settings and the code version.
 
-To check every algorithm in the folder still works:
+Two columns in `runs.csv` need explaining. ToOp sorts plans into cells by the kind of plan and keeps the best in each. `coverage` is the share of cells with a plan that beats the original grid, and `qd_score` adds up how much those plans improve on it. Both use the DC model.
+
+Every algorithm gets the same time, but not the same number of plans. Check `dc_plans_per_second` before saying one is better than another.
+
+## Add a grid
+
+1. Save it as `grids/my_grid/grid.xiidm`.
+2. Put `"my_grid"` in `GRIDS`.
+
+The first run prepares the grid for ToOp. It needs line limits, and buses rather than detailed substations (IEEE and PGLib cases are fine). Grids with detailed substations go through ToOp's importer first. Then put the full path of the prepared folder in `GRIDS`.
+
+## Add an algorithm
+
+Make a file in `algorithms/` and put its name in `ALGORITHMS`. There are two ways to write one.
+
+**Suggest plans inside ToOp's search.** Copy `template.py` and fill in `emit`, which gets the plans kept so far and returns the next batch. This is fast, but it has to be written in JAX: use `jnp` instead of `numpy`, `jnp.where` instead of `if`, and always return `batch_size` plans. If the algorithm has to remember something between batches, start from `cma_me.py`.
+
+**Write your own search.** This suits methods that build a plan step by step or need training, such as MCTS and reinforcement learning. It is normal Python, so usually slower. Start from `mcts.py`:
+
+```python
+def search(problem):
+    while problem.time_left() > 0:
+        plans = [Plan(splits=[12, 85]), Plan(splits=[40])]  # up to you
+        fitness, metrics = problem.score(plans)  # higher fitness is better
+```
+
+`problem.splits` lists the possible splits of each substation. A plan can use one per substation, up to `problem.max_num_splits` in total. The best plans you score go to the AC check.
+
+To test every algorithm in the folder:
 
 ```
 uv run pytest packages/topology_optimizer_pkg/tests/dc/test_plug_and_play.py
 ```
-
-## Limitation
-
-This swaps how plans are suggested, not the whole search. Methods that suggest batches of plans fit. MCTS and QD-RL build plans step by step or need training, so they need their own loop.
